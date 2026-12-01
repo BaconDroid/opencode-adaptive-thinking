@@ -599,13 +599,13 @@ const AdaptiveThinkingPlugin = Plugin.define({
 				"Only call it when the task complexity justifies changing levels."
 			].filter(Boolean).join(" ");
 			const existingSystem = event.system[0];
-			if (existingSystem === void 0 || !existingSystem.text) event.system.push({
+			if (existingSystem === void 0) event.system.push({
 				type: "text",
 				text: guidance
 			});
 			else event.system[0] = {
-				type: "text",
-				text: existingSystem.text + "\n\n" + guidance
+				...existingSystem,
+				text: existingSystem.text ? `${existingSystem.text}\n\n${guidance}` : guidance
 			};
 		});
 		await ctx.session.hook("model.request", (event) => {

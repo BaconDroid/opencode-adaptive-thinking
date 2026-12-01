@@ -376,7 +376,7 @@ describe("AdaptiveThinkingPlugin", () => {
     expect(guidance).toContain("set_reasoning_effort");
   });
 
-  test("honors custom configuration and appends guidance beside an existing system part", async () => {
+  test("honors custom configuration and merges guidance into the existing system part", async () => {
     const harness = await createHarness(
       {
         toolName: "adjust_reasoning",
@@ -391,11 +391,41 @@ describe("AdaptiveThinkingPlugin", () => {
 
     const system = [{ type: "text" as const, text: "Base prompt." }];
     await harness.context(system);
-    expect(system).toHaveLength(2);
-    expect(system[0]?.text).toBe("Base prompt.");
-    expect(system[1]?.text.startsWith("Prefer cheap.")).toBe(true);
-    expect(system[1]?.text).not.toContain("You MUST manage");
-    expect(system[1]?.text).toContain("adjust_reasoning");
+    expect(system).toHaveLength(1);
+    const [base, guidance] = (system[0]?.text ?? "").split("\n\n");
+    expect(base).toBe("Base prompt.");
+    expect(guidance?.startsWith("Prefer cheap.")).toBe(true);
+    expect(guidance).not.toContain("You MUST manage");
+    expect(guidance).toContain("adjust_reasoning");
+    expect(guidance?.trimEnd().endsWith("justifies changing levels.")).toBe(true);
+  });
+
+  test("keeps the host cache hint when merging guidance into the first system part", async () => {
+    const harness = await createHarness(undefined, {
+      messages: [userMessage(), assistantMessage("medium")],
+    });
+
+    const cache = { type: "ephemeral" as const };
+    const metadata = { origin: "host" };
+    const system = [{ type: "text" as const, text: "Base prompt.", cache, metadata }];
+    await harness.context(system);
+
+    expect(system).toHaveLength(1);
+    expect(system[0]?.cache).toBe(cache);
+    expect(system[0]?.metadata).toBe(metadata);
+    expect(system[0]?.text.startsWith("Base prompt.\n\n")).toBe(true);
+  });
+
+  test("replaces an empty first system part instead of pushing a second one", async () => {
+    const harness = await createHarness(undefined, {
+      messages: [userMessage(), assistantMessage("medium")],
+    });
+
+    const system: Array<{ type: "text"; text: string }> = [{ type: "text", text: "" }];
+    await harness.context(system);
+
+    expect(system).toHaveLength(1);
+    expect(system[0]?.text).toContain("You MUST manage reasoning effort actively");
   });
 
   test("registers nothing when disabled", async () => {

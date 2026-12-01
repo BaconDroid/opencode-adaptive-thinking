@@ -125,7 +125,7 @@ Example persisted change:
 
 The system prompt lists the valid levels for the current session. A remembered level is only reused when the current model still supports it, so switching models will not reuse an invalid effort level. Message lookups now read full session history; the former 20-message limit is gone, so long sessions cost more.
 
-Adaptive-thinking guidance is appended to the existing system instructions as an additional text part instead of a separate system message, so strict chat templates that allow only one system message keep working.
+Adaptive-thinking guidance is appended to the text of the first system message instead of being added as a second one, so strict chat templates that allow only one system message keep working. A session whose request has no system message yet still gets a standalone entry.
 
 ## Troubleshooting
 

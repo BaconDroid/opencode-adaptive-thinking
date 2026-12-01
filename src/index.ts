@@ -817,10 +817,13 @@ export const AdaptiveThinkingPlugin = Plugin.define({
       // Strict chat templates (e.g. llama.cpp) require exactly one system message
       // and reject additional ones, breaking template rendering.
       const existingSystem = event.system[0];
-      if (existingSystem === undefined || !existingSystem.text) {
+      if (existingSystem === undefined) {
         event.system.push({ type: "text", text: guidance });
       } else {
-        event.system[0] = { type: "text", text: existingSystem.text + "\n\n" + guidance };
+        event.system[0] = {
+          ...existingSystem,
+          text: existingSystem.text ? `${existingSystem.text}\n\n${guidance}` : guidance,
+        };
       }
     });
 
