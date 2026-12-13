@@ -19,3 +19,7 @@ Desktop.ini
 *.tmp
 
 bun.lock
+
+# PR-Agent local-only files - never commit, never PR upstream
+.pr_agent.toml
+.github/workflows/pr-agent.yml
