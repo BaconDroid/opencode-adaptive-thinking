@@ -287,6 +287,15 @@ export const AdaptiveThinkingPlugin = Plugin.define({
     const isSelectable = (variant: string | undefined, variants: Array<string>) =>
       variant !== undefined && (variants.includes(variant) || variant === "default");
 
+    // A shift clamps at both ends of the catalog order, and a level the catalog does not
+    // advertise is left alone.
+    const shiftLevel = (variant: string, variants: Array<string>, shift: number) => {
+      const index = variants.indexOf(variant);
+      if (shift === 0 || index < 0) return variant;
+      const target = Math.min(Math.max(index + shift, 0), variants.length - 1);
+      return variants[target] ?? variant;
+    };
+
     const fetchMessages = async (sessionID: string) => {
       try {
         const messages = await ctx.session.context({ sessionID });
@@ -437,6 +446,18 @@ export const AdaptiveThinkingPlugin = Plugin.define({
         .filter(Boolean)
         .join(" ");
 
+      // A pin the classifier's own catalog does not advertise is dropped rather than sent, so a
+      // stale config cannot fail every classification.
+      const pinned = config.classifier.level;
+      const pinnedLevel =
+        pinned !== undefined && (await variantsFor(model)).includes(pinned) ? pinned : undefined;
+      if (pinned !== undefined && pinnedLevel === undefined) {
+        warnClassifier(
+          `The configured classifier effort level is not available for ${model.providerID}/${model.modelID}`,
+          pinned,
+        );
+      }
+
       const controller = new AbortController();
       let timer: ReturnType<typeof setTimeout> | undefined;
       const timeout = new Promise<{ kind: "timeout" }>((resolve) => {
@@ -455,7 +476,11 @@ export const AdaptiveThinkingPlugin = Plugin.define({
             const response = await generateText(
               {
                 prompt,
-                model: { providerID: model.providerID, id: model.modelID },
+                model: {
+                  providerID: model.providerID,
+                  id: model.modelID,
+                  ...(pinnedLevel ? { variant: pinnedLevel } : {}),
+                },
               },
               { signal: controller.signal },
             );
@@ -653,14 +678,15 @@ export const AdaptiveThinkingPlugin = Plugin.define({
                 latestVariant(messages) ??
                 (await agentVariant(context.agent)))
               : undefined);
-          const error = await switchVariant(sessionID, model, level);
+          const applied = shiftLevel(level, variants, config.levelShift);
+          const error = await switchVariant(sessionID, model, applied);
           if (error !== undefined) {
             return { content: `Failed to set reasoning effort: ${error}` };
           }
 
           state.update(sessionID, (entry) => {
-            entry.variant = level;
-            if (persist || !baseline || baseline === level || !isSelectable(baseline, variants)) {
+            entry.variant = applied;
+            if (persist || !baseline || baseline === applied || !isSelectable(baseline, variants)) {
               delete entry.reset;
             } else {
               entry.reset ??= {
@@ -670,7 +696,12 @@ export const AdaptiveThinkingPlugin = Plugin.define({
             }
           });
 
-          return { content: `Reasoning effort set to ${level}` };
+          return {
+            content:
+              applied === level
+                ? `Reasoning effort set to ${applied}`
+                : `Reasoning effort set to ${applied} (levelShift ${config.levelShift > 0 ? "+" : ""}${config.levelShift} from ${level})`,
+          };
         },
       });
     });
@@ -725,9 +756,10 @@ export const AdaptiveThinkingPlugin = Plugin.define({
             context,
           );
           if (level && variants.includes(level)) {
+            const shifted = shiftLevel(level, variants, config.levelShift);
             // Apply the level to this request only. Persisting it on the session model would
             // outlive the turn and make the next user message look explicitly configured.
-            await applyRequestLevel(event, sessionID, model, level);
+            await applyRequestLevel(event, sessionID, model, shifted);
           }
         }
       }

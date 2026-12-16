@@ -472,6 +472,20 @@ describe("AdaptiveThinkingPlugin", () => {
     expect(messages).toContain("options must be an object");
   });
 
+  test("rejects a non-integer levelShift and keeps the plugin inert", async () => {
+    const fractional = await createHarness({ levelShift: 1.5 });
+    expect(fractional.registered).toHaveLength(0);
+    expect(
+      vi
+        .mocked(console.error)
+        .mock.calls.map((call) => call.join(" "))
+        .join("\n"),
+    ).toContain("levelShift must be an integer");
+
+    const text = await createHarness({ levelShift: "higher" });
+    expect(text.registered).toHaveLength(0);
+  });
+
   test("rejects an invalid level without switching", async () => {
     const harness = await createHarness(undefined, {
       messages: [userMessage(), assistantMessage("medium")],
@@ -1851,5 +1865,263 @@ describe("AdaptiveThinkingPlugin", () => {
 
     expect(harness.ctx.event.subscribe).not.toHaveBeenCalled();
     expect(harness.subscriptionSignals).toHaveLength(0);
+  });
+
+  test("raises the classifier's level by levelShift", async () => {
+    const harness = await createHarness(
+      { classifier: { enabled: true }, levelShift: 1 },
+      { messages: [userMessage()], answer: "low" },
+    );
+
+    await harness.prompt("debug the flaky test");
+    const event = await harness.context([]);
+
+    expect(event.model.variant).toBe("medium");
+    expect(event.request.providerOptions.reasoningEffort).toBe("medium");
+  });
+
+  test("lowers the classifier's level by a negative levelShift", async () => {
+    const harness = await createHarness(
+      { classifier: { enabled: true }, levelShift: -1 },
+      { messages: [userMessage()], answer: "high" },
+    );
+
+    await harness.prompt("debug the flaky test");
+    const event = await harness.context([]);
+
+    expect(event.model.variant).toBe("medium");
+    expect(event.request.providerOptions.reasoningEffort).toBe("medium");
+  });
+
+  test("clamps the shift at the top and the bottom of the catalog order", async () => {
+    const top = await createHarness(
+      { classifier: { enabled: true }, levelShift: 2 },
+      { messages: [userMessage()], answer: "xhigh" },
+    );
+    await top.prompt("debug the flaky test");
+    const highest = await top.context([]);
+
+    const bottom = await createHarness(
+      { classifier: { enabled: true }, levelShift: -3 },
+      { messages: [userMessage()], answer: "low" },
+    );
+    await bottom.prompt("explain this function");
+    const lowest = await bottom.context([]);
+
+    expect(highest.model.variant).toBe("xhigh");
+    expect(highest.request.providerOptions.reasoningEffort).toBe("xhigh");
+    expect(lowest.model.variant).toBe("none");
+    expect(lowest.request.providerOptions.reasoningEffort).toBe("none");
+  });
+
+  test("leaves the classified level alone when levelShift is zero", async () => {
+    const harness = await createHarness(
+      { classifier: { enabled: true }, levelShift: 0 },
+      { messages: [userMessage()], answer: "medium" },
+    );
+
+    await harness.prompt("debug the flaky test");
+    const event = await harness.context([]);
+
+    expect(event.model.variant).toBe("medium");
+  });
+
+  test("raises the level the tool applies and reports both levels", async () => {
+    const harness = await createHarness(
+      { levelShift: 1 },
+      { messages: [userMessage(), assistantMessage("low")] },
+    );
+
+    expect((await harness.set("low", true)).content).toBe(
+      "Reasoning effort set to medium (levelShift +1 from low)",
+    );
+    expect(harness.switched[0]).toEqual({
+      providerID: "provider",
+      id: "model",
+      variant: "medium",
+    });
+  });
+
+  test("clamps a shifted tool level at the top without failing", async () => {
+    const harness = await createHarness(
+      { levelShift: 2 },
+      { messages: [userMessage(), assistantMessage("low")] },
+    );
+
+    expect((await harness.set("xhigh", true)).content).toBe("Reasoning effort set to xhigh");
+    expect(harness.switched[0]).toEqual({
+      providerID: "provider",
+      id: "model",
+      variant: "xhigh",
+    });
+  });
+
+  test("resets a shifted temporary level to the session baseline", async () => {
+    const harness = await createHarness(
+      { levelShift: 1 },
+      { messages: [userMessage(), assistantMessage("medium")] },
+    );
+
+    await harness.set("high", false);
+    await harness.idle();
+
+    expect(harness.switched.map((entry) => entry.variant)).toEqual(["xhigh", "medium"]);
+  });
+
+  test("arms no reset when the shift lands on the session baseline", async () => {
+    const harness = await createHarness(
+      { levelShift: 1 },
+      { messages: [userMessage(), assistantMessage("medium")] },
+    );
+
+    await harness.set("low", false);
+    await harness.idle();
+
+    expect(harness.switched.map((entry) => entry.variant)).toEqual(["medium"]);
+  });
+
+  test("pins the classifier's own effort on its own model ref", async () => {
+    const harness = await createHarness(
+      {
+        classifier: {
+          enabled: true,
+          model: { providerID: "judge", modelID: "judge-model" },
+          level: "low",
+        },
+      },
+      {
+        messages: [userMessage()],
+        modelRecords: [
+          {
+            id: "model",
+            modelID: "model",
+            providerID: "provider",
+            settings: {},
+            headers: {},
+            body: {},
+            variants,
+          },
+          {
+            id: "judge-model",
+            modelID: "judge-model",
+            providerID: "judge",
+            settings: {},
+            headers: {},
+            body: {},
+            variants,
+          },
+        ],
+      },
+    );
+
+    await harness.prompt("debug the flaky test");
+    const event = await harness.context([]);
+
+    expect(harness.generated[0].model).toEqual({
+      providerID: "judge",
+      id: "judge-model",
+      variant: "low",
+    });
+    // The pinned effort belongs to the classifier, not to the classified request.
+    expect(event.model.variant).toBe("high");
+  });
+
+  test("drops a classifier pin the classifier's model does not advertise", async () => {
+    const harness = await createHarness(
+      {
+        classifier: {
+          enabled: true,
+          model: { providerID: "judge", modelID: "judge-model" },
+          level: "xhigh",
+        },
+      },
+      {
+        messages: [userMessage()],
+        modelRecords: [
+          {
+            id: "model",
+            modelID: "model",
+            providerID: "provider",
+            settings: {},
+            headers: {},
+            body: {},
+            variants,
+          },
+          {
+            id: "judge-model",
+            modelID: "judge-model",
+            providerID: "judge",
+            settings: {},
+            headers: {},
+            body: {},
+            variants: [
+              { id: "low", settings: { reasoningEffort: "low" } },
+              { id: "medium", settings: { reasoningEffort: "medium" } },
+            ],
+          },
+        ],
+      },
+    );
+
+    await harness.prompt("debug the flaky test");
+    const event = await harness.context([]);
+
+    expect(harness.generated[0].model).toEqual({ providerID: "judge", id: "judge-model" });
+    expect(event.model.variant).toBe("high");
+    expect(harness.diagnostics.at(-1)?.value.message).toContain(
+      "The configured classifier effort level is not available",
+    );
+  });
+
+  test("pins no classifier effort when the classifier model publishes no variants", async () => {
+    const harness = await createHarness(
+      {
+        classifier: {
+          enabled: true,
+          model: { providerID: "judge", modelID: "judge-model" },
+          level: "low",
+        },
+      },
+      {
+        messages: [userMessage()],
+        modelRecords: [
+          {
+            id: "model",
+            modelID: "model",
+            providerID: "provider",
+            settings: {},
+            headers: {},
+            body: {},
+            variants,
+          },
+          {
+            id: "judge-model",
+            modelID: "judge-model",
+            providerID: "judge",
+            settings: {},
+            headers: {},
+            body: {},
+            variants: [],
+          },
+        ],
+      },
+    );
+
+    await harness.prompt("debug the flaky test");
+    await harness.context([]);
+
+    expect(harness.generated[0].model).toEqual({ providerID: "judge", id: "judge-model" });
+  });
+
+  test("rejects an empty classifier level", async () => {
+    const harness = await createHarness({ classifier: { enabled: true, level: "  " } });
+
+    expect(harness.registered).toHaveLength(0);
+    expect(
+      vi
+        .mocked(console.error)
+        .mock.calls.map((call) => call.join(" "))
+        .join("\n"),
+    ).toContain("classifier.level must be a non-empty string");
   });
 });

@@ -5,6 +5,7 @@ const defaults = {
 	toolName: "set_reasoning_effort",
 	toolDescription: "Set your reasoning effort",
 	systemPrompt: "You MUST manage reasoning effort actively. Lower it before trivial or routine turns; raise it for ambiguity, debugging, risky changes, or multi-step synthesis. Reassess at turn start, after meaningful new evidence, and when the task shifts. NEVER leave the current level unchanged by inertia, and NEVER reply to a trivial turn before considering a downshift.",
+	levelShift: 0,
 	classifier: {
 		enabled: false,
 		model: {
@@ -41,6 +42,11 @@ const parseConfig = (options) => {
 		if (typeof value !== "string") return { error: `${key} must be a string` };
 		config[key] = value;
 	}
+	const levelShift = input.levelShift;
+	if (levelShift !== void 0) {
+		if (typeof levelShift !== "number" || !Number.isInteger(levelShift)) return { error: "levelShift must be an integer" };
+		config.levelShift = levelShift;
+	}
 	const triggers = input.triggers;
 	if (triggers !== void 0) {
 		if (typeof triggers !== "object" || triggers === null || Array.isArray(triggers)) return { error: "triggers must be an object" };
@@ -69,6 +75,10 @@ const parseConfig = (options) => {
 				providerID: model.providerID,
 				modelID: model.modelID
 			};
+		}
+		if (value.level !== void 0) {
+			if (typeof value.level !== "string" || value.level.trim().length === 0) return { error: "classifier.level must be a non-empty string" };
+			config.classifier.level = value.level;
 		}
 	}
 	return { config };
@@ -244,6 +254,11 @@ const AdaptiveThinkingPlugin = Plugin.define({
 			return (Array.isArray(record?.variants) ? record.variants : []).map((variant) => variant?.id).filter((id) => typeof id === "string");
 		};
 		const isSelectable = (variant, variants) => variant !== void 0 && (variants.includes(variant) || variant === "default");
+		const shiftLevel = (variant, variants, shift) => {
+			const index = variants.indexOf(variant);
+			if (shift === 0 || index < 0) return variant;
+			return variants[Math.min(Math.max(index + shift, 0), variants.length - 1)] ?? variant;
+		};
 		const fetchMessages = async (sessionID) => {
 			try {
 				const messages = await ctx.session.context({ sessionID });
@@ -359,6 +374,9 @@ const AdaptiveThinkingPlugin = Plugin.define({
 				"",
 				`Current message:\n${text}`
 			].filter(Boolean).join(" ");
+			const pinned = config.classifier.level;
+			const pinnedLevel = pinned !== void 0 && (await variantsFor(model)).includes(pinned) ? pinned : void 0;
+			if (pinned !== void 0 && pinnedLevel === void 0) warnClassifier(`The configured classifier effort level is not available for ${model.providerID}/${model.modelID}`, pinned);
 			const controller = new AbortController();
 			let timer;
 			const timeout = new Promise((resolve) => {
@@ -375,7 +393,8 @@ const AdaptiveThinkingPlugin = Plugin.define({
 							prompt,
 							model: {
 								providerID: model.providerID,
-								id: model.modelID
+								id: model.modelID,
+								...pinnedLevel ? { variant: pinnedLevel } : {}
 							}
 						}, { signal: controller.signal }))?.text
 					};
@@ -503,17 +522,18 @@ const AdaptiveThinkingPlugin = Plugin.define({
 					const sessionRead = await readSessionVariant(sessionID);
 					const previousSessionVariant = sessionRead.kind === "read" ? sessionRead.variant : void 0;
 					const baseline = state.get(sessionID)?.reset?.level ?? (sessionRead.kind === "read" ? previousSessionVariant ?? latestVariant(messages) ?? await agentVariant(context.agent) : void 0);
-					const error = await switchVariant(sessionID, model, level);
+					const applied = shiftLevel(level, variants, config.levelShift);
+					const error = await switchVariant(sessionID, model, applied);
 					if (error !== void 0) return { content: `Failed to set reasoning effort: ${error}` };
 					state.update(sessionID, (entry) => {
-						entry.variant = level;
-						if (persist || !baseline || baseline === level || !isSelectable(baseline, variants)) delete entry.reset;
+						entry.variant = applied;
+						if (persist || !baseline || baseline === applied || !isSelectable(baseline, variants)) delete entry.reset;
 						else entry.reset ??= {
 							level: baseline,
 							model
 						};
 					});
-					return { content: `Reasoning effort set to ${level}` };
+					return { content: applied === level ? `Reasoning effort set to ${applied}` : `Reasoning effort set to ${applied} (levelShift ${config.levelShift > 0 ? "+" : ""}${config.levelShift} from ${level})` };
 				}
 			});
 		});
@@ -546,7 +566,10 @@ const AdaptiveThinkingPlugin = Plugin.define({
 					const current = state.get(sessionID)?.variant;
 					const context = await buildContext(sessionID);
 					const level = await classifyWithModel(pendingText, variants, config.classifier.model, current, context);
-					if (level && variants.includes(level)) await applyRequestLevel(event, sessionID, model, level);
+					if (level && variants.includes(level)) {
+						const shifted = shiftLevel(level, variants, config.levelShift);
+						await applyRequestLevel(event, sessionID, model, shifted);
+					}
 				}
 			}
 			const session = state.get(sessionID);

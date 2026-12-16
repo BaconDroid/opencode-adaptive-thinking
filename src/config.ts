@@ -7,6 +7,7 @@ export const defaultSystemPrompt =
 export type ClassifierConfig = {
   enabled: boolean;
   model: { providerID: string; modelID: string };
+  level?: string;
 };
 
 export type TriggersConfig = {
@@ -20,6 +21,7 @@ export type Config = {
   toolName: string;
   toolDescription: string;
   systemPrompt: string;
+  levelShift: number;
   triggers?: TriggersConfig;
   classifier: ClassifierConfig;
 };
@@ -30,6 +32,7 @@ const defaults: Config = {
   toolName: "set_reasoning_effort",
   toolDescription: "Set your reasoning effort",
   systemPrompt: defaultSystemPrompt,
+  levelShift: 0,
   classifier: {
     enabled: false,
     model: { providerID: "opencode", modelID: "big-pickle" },
@@ -62,6 +65,14 @@ export const parseConfig = (options: unknown): { config: Config } | { error: str
     if (value === undefined) continue;
     if (typeof value !== "string") return { error: `${key} must be a string` };
     config[key] = value;
+  }
+
+  const levelShift = input.levelShift;
+  if (levelShift !== undefined) {
+    if (typeof levelShift !== "number" || !Number.isInteger(levelShift)) {
+      return { error: "levelShift must be an integer" };
+    }
+    config.levelShift = levelShift;
   }
 
   const triggers = input.triggers;
@@ -100,6 +111,13 @@ export const parseConfig = (options: unknown): { config: Config } | { error: str
         return { error: "classifier.model must have string providerID and modelID" };
       }
       config.classifier.model = { providerID: model.providerID, modelID: model.modelID };
+    }
+
+    if (value.level !== undefined) {
+      if (typeof value.level !== "string" || value.level.trim().length === 0) {
+        return { error: "classifier.level must be a non-empty string" };
+      }
+      config.classifier.level = value.level;
     }
   }
 

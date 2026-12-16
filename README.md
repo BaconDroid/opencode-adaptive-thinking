@@ -41,8 +41,9 @@ The plugin accepts these optional settings:
 - `toolName`: name of the reasoning-effort tool exposed to agents. Defaults to `set_reasoning_effort`.
 - `toolDescription`: description for the reasoning-effort tool. Defaults to `Set your reasoning effort`.
 - `systemPrompt`: custom adaptive-thinking guidance injected into the system prompt.
+- `levelShift`: an integer offset applied to the level the classifier picks and to the level passed to the reasoning-effort tool. Defaults to `0` (no change). The shift walks the model's catalog variant order and clamps at both ends, so a choice already at the highest or lowest level keeps that level. It is not applied to a level resolved from session history or from the agent config, so a level the plugin already applied is never shifted twice. The classifier is not told about the shift: it answers its own choice, and the shift is applied to that answer.
 - `triggers` (optional): when to inject the guidance and run the classifier. Fields: `afterIdle` and `afterUserMessage` (booleans). Omit `triggers` for the original behavior (guidance on every request); both `false` disables the guidance.
-- `classifier` (optional): an LLM classifier that chooses the effort on real user messages. Disabled by default. Fields: `enabled` (boolean) and `model` (`{ providerID, modelID }`, default `opencode/big-pickle`).
+- `classifier` (optional): an LLM classifier that chooses the effort on real user messages. Disabled by default. Fields: `enabled` (boolean), `model` (`{ providerID, modelID }`, default `opencode/big-pickle`), and `level` (optional string): the reasoning-effort level pinned for the classifier's own request, independent of the level it chooses. A pin the classifier's model does not advertise is dropped with a warning instead of being sent, so a stale pin cannot fail every classification.
 
 ### Triggers and classifier
 
@@ -66,9 +67,12 @@ Classifier context comes from `session.context`, which returns the full session 
 },
 "classifier": {
   "enabled": true,
-  "model": { "providerID": "opencode", "modelID": "big-pickle" }
+  "model": { "providerID": "opencode", "modelID": "big-pickle" },
+  "level": "low"
 }
 ```
+
+The classifier runs on its own model, so its effort is pinned with `classifier.level` and is independent of the level it chooses. A pin the classifier's catalog does not advertise is dropped with a warning, so a pin that outlives a model change cannot fail every classification. On this host the default classifier model, `opencode/big-pickle`, advertises no variants, so leave `level` unset for it and pin only on a classifier model that publishes levels.
 
 Synthetic messages never reach the prompt hook, and synthetic transcript entries are excluded from the classifier context. The classifier sends the user's request text and session context to the configured model; keep it disabled if that is not acceptable.
 
@@ -88,6 +92,7 @@ Session state is kept in a 5,000-entry LRU and expires after seven days of inact
         "toolName": "set_reasoning_effort",
         "toolDescription": "Set your reasoning effort",
         "systemPrompt": "Actively choose the lowest reasoning effort that can safely complete the task. Raise effort for ambiguity, debugging, risky changes, or multi-step synthesis.",
+        "levelShift": 0,
         "triggers": {
           "afterIdle": true,
           "afterUserMessage": true
@@ -124,6 +129,8 @@ Example persisted change:
 ```
 
 The system prompt lists the valid levels for the current session. A remembered level is only reused when the current model still supports it, so switching models will not reuse an invalid effort level. Message lookups now read full session history; the former 20-message limit is gone, so long sessions cost more.
+
+With `levelShift` set, the level the tool applies is the shifted one, and the reply names both levels when they differ: `Reasoning effort set to medium (levelShift +1 from low)`. The reset baseline is the session's own variant, so a temporary shifted level still reverts to it at idle, and no reset is armed when the shifted level already equals the baseline.
 
 Adaptive-thinking guidance is appended to the text of the first system message instead of being added as a second one, so strict chat templates that allow only one system message keep working. A session whose request has no system message yet still gets a standalone entry.
 
